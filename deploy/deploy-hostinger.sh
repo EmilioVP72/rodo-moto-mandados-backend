@@ -131,6 +131,11 @@ ADMIN_INITIAL_PASSWORD=${USER_ADMIN_PASS}
 CORS_ORIGIN=${CORS_VALUE}
 BACKUP_KEEP_DAYS=14
 BACKUP_ENCRYPTION_KEY=${BACKUP_KEY}
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_FROM=
+SMTP_USER=
+SMTP_PASS=
 EOF
   chmod 600 .env
   echo "    -> Archivo .env generado y protegido (permisos 600)."
@@ -156,6 +161,11 @@ else
   if ! grep -q '^BACKUP_ENCRYPTION_KEY=' .env; then
     echo "BACKUP_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
   fi
+  if ! grep -q '^SMTP_HOST=' .env; then echo 'SMTP_HOST=' >> .env; fi
+  if ! grep -q '^SMTP_PORT=' .env; then echo 'SMTP_PORT=587' >> .env; fi
+  if ! grep -q '^SMTP_FROM=' .env; then echo 'SMTP_FROM=' >> .env; fi
+  if ! grep -q '^SMTP_USER=' .env; then echo 'SMTP_USER=' >> .env; fi
+  if ! grep -q '^SMTP_PASS=' .env; then echo 'SMTP_PASS=' >> .env; fi
 fi
 
 # 5. Crear usuario y base de datos de forma segura e idempotente dentro del Postgres existente

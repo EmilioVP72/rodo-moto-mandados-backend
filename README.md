@@ -33,9 +33,9 @@ La carpeta `deploy/` contiene `docker-compose.prod.yml`, `Caddyfile` (HTTPS Let'
 
 ## Recuperación de contraseña por correo
 
-El restablecimiento envía un código de seis dígitos al correo de la cuenta. En el servidor configura `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USER` y `SMTP_PASS` en el archivo `.env` usado por Docker Compose. Usa el puerto `587` para STARTTLS o `465` para TLS directo. `SMTP_USER` y `SMTP_PASS` pueden quedar vacíos cuando el proveedor autoriza el relay sin autenticación.
+El restablecimiento envía un código de seis dígitos al correo de la cuenta. En el servidor configura `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USER` y `SMTP_PASS` en el archivo `.env` usado por Docker Compose. Usa el puerto `587` para STARTTLS o `465` para TLS directo. `SMTP_USER` y `SMTP_PASS` pueden quedar vacíos cuando el proveedor autoriza el relay sin autenticación. El instalador de Hostinger crea estos campos vacíos porque cada cuenta debe usar las credenciales de su propio proveedor de correo.
 
-Reinicia `rodo-api` después de actualizar las variables. Si falta `SMTP_HOST` o `SMTP_FROM`, la API responde que el servicio no está disponible; si el proveedor rechaza el envío, invalida el código y devuelve un error visible para que el usuario pueda volver a intentarlo.
+Después de configurar los valores, desde la carpeta de despliegue del VPS ejecuta `docker compose -f docker-compose.prod.yml up -d --force-recreate rodo-api`. Si falta `SMTP_HOST` o `SMTP_FROM`, la API responde que el servicio no está disponible; si el proveedor rechaza el envío, invalida el código y devuelve un error visible para que el usuario pueda volver a intentarlo.
 
 ### Migraciones de PostgreSQL
 
