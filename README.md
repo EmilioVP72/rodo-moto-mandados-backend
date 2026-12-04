@@ -31,6 +31,12 @@ npm run test:e2e
 La carpeta `deploy/` contiene `docker-compose.prod.yml`, `Caddyfile` (HTTPS Let's Encrypt automático) y `deploy-hostinger.sh`.
 
 
+## Recuperación de contraseña por correo
+
+El restablecimiento envía un código de seis dígitos al correo de la cuenta. En el servidor configura `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USER` y `SMTP_PASS` en el archivo `.env` usado por Docker Compose. Usa el puerto `587` para STARTTLS o `465` para TLS directo. `SMTP_USER` y `SMTP_PASS` pueden quedar vacíos cuando el proveedor autoriza el relay sin autenticación.
+
+Reinicia `rodo-api` después de actualizar las variables. Si falta `SMTP_HOST` o `SMTP_FROM`, la API responde que el servicio no está disponible; si el proveedor rechaza el envío, invalida el código y devuelve un error visible para que el usuario pueda volver a intentarlo.
+
 ### Migraciones de PostgreSQL
 
 Antes de actualizar el VPS, toma un respaldo de la base existente. El contenedor ejecuta `npm run db:deploy` (el mismo script se puede ejecutar manualmente) antes de arrancar la API. Una base vacía recibe las migraciones de `prisma/migrations` en orden.

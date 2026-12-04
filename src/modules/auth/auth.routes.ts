@@ -1,4 +1,4 @@
-import { recoveryMessage, recoveryReceipt, resetMailTransport } from '../../infra/resetMail.js';
+import { deliverRecoveryCode, recoveryMessage, recoveryReceipt, resetMailTransport } from '../../infra/resetMail.js';
 import { saveImage } from '../uploads/storage.js';
 import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
@@ -595,11 +595,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         userId: user.id, codeHash: hashSecretSha256(code), expiresAt: new Date(Date.now() + 900000),
       } });
     });
-    try {
-      await mail.sendMail(recoveryMessage(user.email, code, process.env.SMTP_FROM!));
-    } catch {
+    const sent = await deliverRecoveryCode(mail, user.email, code, process.env.SMTP_FROM!);
+    if (!sent) {
       console.error('[Correo] Falló la entrega de un código de recuperación.');
       await prisma.passwordResetToken.update({ where: { id: token.id }, data: { usedAt: new Date() } });
+      return reply.code(503).send({ error: 'No se pudo entregar el correo de recuperación. Revisa la configuración SMTP o intenta más tarde.' });
     }
     return reply.send(recoveryReceipt);
   });
