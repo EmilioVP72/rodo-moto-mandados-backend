@@ -114,6 +114,7 @@ export async function ridersRoutes(app: FastifyInstance): Promise<void> {
         deliveryAddress: mapped.deliveryAddress,
         arrivalNotifiedAt: now.toISOString(),
         arrivalExpiresAt: new Date(now.getTime() + 600000).toISOString(),
+        notificationSentAt: now.toISOString(),
       });
     }
     const { customerEmail: _customerEmail, ...riderOrder } = mapped;

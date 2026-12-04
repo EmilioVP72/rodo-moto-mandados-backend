@@ -10,6 +10,7 @@ import { connectDatabase, prisma } from './infra/prisma.js';
 import { getRedisClient, invalidateCache } from './infra/redis.js';
 import { initSocketServer } from './infra/socket.js';
 import { runInitialDatabaseSeed } from './utils/seed.js';
+import { startDeliveryWaitMonitor } from './utils/deliveryWaitMonitor.js';
 import { requireAdmin } from './middlewares/auth.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { catalogRoutes } from './modules/catalog/catalog.routes.js';
@@ -162,8 +163,11 @@ async function bootstrap() {
   await runInitialDatabaseSeed();
 
   // 7. Iniciar servidor HTTP y adjuntar bus Socket.IO en tiempo real
+  let stopDeliveryWaitMonitor = () => {};
+  app.addHook('onClose', async () => stopDeliveryWaitMonitor());
   await app.listen({ port: env.PORT, host: env.HOST });
   initSocketServer(app.server);
+  stopDeliveryWaitMonitor = startDeliveryWaitMonitor();
 
   console.log(`🚀 [RODO API] Listening on http://${env.HOST}:${env.PORT}`);
 }

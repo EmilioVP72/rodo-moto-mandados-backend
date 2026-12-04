@@ -677,6 +677,83 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
   // =========================================================================
   // 6. ACTUALIZAR ORDEN (CON VERIFICACIÓN DE PROPIETARIO Y AUDITORÍA DE ESTADOS)
   // =========================================================================
+  app.post('/api/orders/:id/confirm-reception', { preHandler: [requireAuth] }, async (request, reply) => {
+    const authUser = request.authUser!;
+    const { id } = request.params as { id: string };
+    if (authUser.role !== 'CUSTOMER') {
+      return reply.status(403).send({ error: 'Solo el cliente puede confirmar que recibió este pedido.' });
+    }
+
+    const existing = await prisma.order.findUnique({ where: { id } });
+    if (!existing) return reply.status(404).send({ error: 'Pedido no encontrado.' });
+    if (existing.customerId !== authUser.sub) {
+      return reply.status(403).send({ error: 'No puedes confirmar un pedido de otra cuenta.' });
+    }
+
+    const previousPayload = (existing.payload || {}) as Record<string, any>;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    if (existing.status === 'afuera_del_domicilio') {
+      const deadline = typeof previousPayload.arrivalExpiresAt === 'string'
+        ? Date.parse(previousPayload.arrivalExpiresAt)
+        : Number.NaN;
+      if (previousPayload.arrivalTimeoutNotifiedAt || (Number.isFinite(deadline) && deadline <= now.getTime())) {
+        return reply.status(409).send({ error: 'El tiempo de espera terminó y ya no es posible confirmar una nueva entrega.' });
+      }
+    } else if (!['en_camino', 'entregado'].includes(existing.status)) {
+      return reply.status(409).send({ error: 'Podrás confirmar la recepción cuando el pedido esté en camino o el repartidor esté afuera.' });
+    }
+
+    const isFirstDeliveryConfirmation = existing.status !== 'entregado';
+    const mergedPayload = {
+      ...previousPayload,
+      status: 'entregado',
+      receptionConfirmed: true,
+      receptionConfirmedAt: previousPayload.receptionConfirmedAt || nowIso,
+      updatedAt: nowIso,
+    };
+    const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.order.updateMany({
+        where: { id, customerId: authUser.sub, status: existing.status, updatedAt: existing.updatedAt },
+        data: { status: 'entregado', payload: mergedPayload },
+      });
+      if (changed.count !== 1) return null;
+      if (isFirstDeliveryConfirmation) {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: id,
+            fromStatus: existing.status,
+            toStatus: 'entregado',
+            changedByUserId: authUser.sub,
+            changedByRole: 'CUSTOMER',
+            note: 'Recepción confirmada por el cliente',
+          },
+        });
+        await tx.user.update({ where: { id: existing.customerId }, data: { completedOrdersCount: { increment: 1 } } });
+      }
+      return tx.order.findUniqueOrThrow({
+        where: { id },
+        include: { items: true, statusHistory: { orderBy: { createdAt: 'desc' }, take: 10 } },
+      });
+    });
+    if (!updated) return reply.status(409).send({ error: 'El pedido cambió. Actualiza e inténtalo de nuevo.' });
+
+    const mapped = mapOrderRowToPayload(updated);
+    emitOrderEvent('orders:updated', mapped);
+    if (isFirstDeliveryConfirmation) {
+      emitAdminEvent('admin:order-delivered', {
+        id: mapped.id,
+        folio: mapped.folio,
+        customerName: mapped.customerName,
+        restaurantName: mapped.restaurantName,
+        assignedRiderName: mapped.assignedRiderName,
+        total: mapped.total,
+        deliveredAt: nowIso,
+      });
+    }
+    return reply.send(withAdminDispatchToken(updated, mapped, false));
+  });
+
   app.patch('/api/orders/:id', { preHandler: [requireAuth] }, async (request, reply) => {
     const authUser = request.authUser!;
     const { id } = request.params as { id: string };
@@ -771,6 +848,12 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
       request.headers['x-admin-step-up'] || rawUpdates.stepUpToken;
     delete updates.stepUpToken;
     delete updates.quoteOfferedAt;
+
+    if (updates.status === 'afuera_del_domicilio' && existing.status !== 'afuera_del_domicilio') {
+      updates.arrivalNotifiedAt = nowIso;
+      updates.arrivalExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+      updates.customerNotifiedOutside = true;
+    }
 
     if (
       isAdmin &&
@@ -956,6 +1039,7 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
         deliveryAddress: mapped.deliveryAddress,
         arrivalNotifiedAt: (mapped as any).arrivalNotifiedAt || nowIso,
         arrivalExpiresAt: (mapped as any).arrivalExpiresAt || new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+        notificationSentAt: nowIso,
       });
     }
     return reply.send(withAdminDispatchToken(updated, mapped, isAdmin));
@@ -993,23 +1077,40 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
     const nowIso = now.toISOString();
     const expiresIso = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
     const prevPayload = (existing.payload || {}) as Record<string, any>;
+    const storedArrival = typeof prevPayload.arrivalNotifiedAt === 'string' ? prevPayload.arrivalNotifiedAt : '';
+    const originalArrival = existing.status === 'afuera_del_domicilio'
+      ? (Number.isFinite(Date.parse(storedArrival)) ? storedArrival : existing.updatedAt.toISOString())
+      : nowIso;
+    const storedDeadline = typeof prevPayload.arrivalExpiresAt === 'string' ? prevPayload.arrivalExpiresAt : '';
+    const originalDeadline = existing.status === 'afuera_del_domicilio'
+      ? (Number.isFinite(Date.parse(storedDeadline))
+          ? storedDeadline
+          : new Date(Date.parse(originalArrival) + 10 * 60 * 1000).toISOString())
+      : expiresIso;
+    const deadlineMs = Date.parse(originalDeadline);
+    if (existing.status === 'afuera_del_domicilio' &&
+        (prevPayload.arrivalTimeoutNotifiedAt || (Number.isFinite(deadlineMs) && deadlineMs <= now.getTime()))) {
+      return reply.status(409).send({ error: 'El tiempo de espera ya terminó; no se puede reiniciar el plazo de entrega.' });
+    }
     const mergedPayload = {
       ...prevPayload,
       status: 'afuera_del_domicilio',
-      arrivalNotifiedAt: nowIso,
-      arrivalExpiresAt: expiresIso,
+      arrivalNotifiedAt: originalArrival,
+      arrivalExpiresAt: originalDeadline,
       customerNotifiedOutside: true,
+      arrivalReminderSentAt: nowIso,
       updatedAt: nowIso,
     };
 
     const updated = await prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { id },
+      const changed = await tx.order.updateMany({
+        where: { id, status: existing.status, updatedAt: existing.updatedAt },
         data: {
           status: 'afuera_del_domicilio',
           payload: mergedPayload,
         },
       });
+      if (changed.count !== 1) return null;
       if (existing.status !== 'afuera_del_domicilio') {
         await tx.orderStatusHistory.create({
           data: {
@@ -1028,6 +1129,8 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
       });
     });
 
+    if (!updated) return reply.status(409).send({ error: 'El pedido cambió mientras enviabas el aviso. Actualiza e inténtalo de nuevo.' });
+
     const mapped = mapOrderRowToPayload(updated);
     emitOrderEvent('orders:updated', mapped);
     emitOrderEvent('order:arrival-alert', {
@@ -1037,8 +1140,9 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
       assignedRiderUserId: mapped.assignedRiderUserId,
       assignedRiderName: mapped.assignedRiderName || 'Repartidor RODO',
       deliveryAddress: mapped.deliveryAddress,
-      arrivalNotifiedAt: nowIso,
-      arrivalExpiresAt: expiresIso,
+      arrivalNotifiedAt: originalArrival,
+      arrivalExpiresAt: originalDeadline,
+      notificationSentAt: nowIso,
     });
 
     return reply.send(withAdminDispatchToken(updated, mapped, isAdmin));
