@@ -146,3 +146,49 @@ export function priceFuelRequest(liters: number, fuelType: string, settings: { m
 export function matchesDisplayedQuote(total: number, offeredAt: unknown, expectedTotal: unknown, expectedOfferedAt: unknown) {
   return expectedTotal === total && (expectedOfferedAt ?? null) === (offeredAt ?? null);
 }
+
+export type DynamicTariffSettingsInput = {
+  dynamicTariffEnabled?: boolean;
+  dynamicTariffPercent?: number;
+  dynamicTariffReason?: string;
+} | null | undefined;
+
+export const DEFAULT_DYNAMIC_TARIFF_REASON =
+  'Alta demanda operativa o condiciones climáticas/tráfico en San Miguel de Allende.';
+
+export function resolveDynamicTariff(settings: DynamicTariffSettingsInput) {
+  const rawPct = Number(settings?.dynamicTariffPercent ?? 0);
+  const enabled = Boolean(settings?.dynamicTariffEnabled) && Number.isFinite(rawPct) && rawPct > 0;
+  const percent = enabled ? Math.min(200, Math.round(rawPct * 100) / 100) : 0;
+  const rawReason = typeof settings?.dynamicTariffReason === 'string' ? settings.dynamicTariffReason.trim() : '';
+  return {
+    active: percent > 0,
+    percent,
+    reason: percent > 0 ? (rawReason || DEFAULT_DYNAMIC_TARIFF_REASON) : '',
+  };
+}
+
+export function applyDynamicTariffToFee(baseFee: number, settings: DynamicTariffSettingsInput) {
+  const safeBase = money(baseFee);
+  const { active, percent, reason } = resolveDynamicTariff(settings);
+  if (!active || safeBase <= 0) {
+    return {
+      active: false,
+      percent: 0,
+      reason: '',
+      originalFee: safeBase,
+      surchargeAmount: 0,
+      adjustedFee: safeBase,
+    };
+  }
+  const adjustedFee = Math.round(safeBase * (1 + percent / 100));
+  const surchargeAmount = money(Math.max(0, adjustedFee - safeBase));
+  return {
+    active: true,
+    percent,
+    reason,
+    originalFee: safeBase,
+    surchargeAmount,
+    adjustedFee,
+  };
+}

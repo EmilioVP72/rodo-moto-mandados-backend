@@ -1,6 +1,6 @@
 import { riderRegistration, riderChanges } from '../src/modules/riders/validation.ts';
 import { parseImage, mayAccessOrderEvidence, isOrderFolder } from '../src/utils/evidence.ts';
-import { priceFoodOrder, priceFuelRequest, matchesDisplayedQuote, initialOrderPayment } from '../src/utils/orderPricing.ts';
+import { priceFoodOrder, priceFuelRequest, matchesDisplayedQuote, initialOrderPayment, resolveDynamicTariff, applyDynamicTariffToFee } from '../src/utils/orderPricing.ts';
 import {
   canAdvanceRestaurantTrackingStatus,
   createRiderTicketToken,
@@ -474,5 +474,90 @@ describe('Token exclusivo de repartidor y estatus de pedidos de restaurante', ()
         customCatalog
       )
     );
+  });
+
+  describe('Tarifa Dinámica Manual (0%, 5%, 10%, 15%, 20% y personalizada + motivo)', () => {
+    it('mantiene la tarifa intacta cuando dynamicTariffEnabled es false o el porcentaje es 0', () => {
+      const off = applyDynamicTariffToFee(35, {
+        dynamicTariffEnabled: false,
+        dynamicTariffPercent: 15,
+        dynamicTariffReason: 'Lluvia intensa',
+      });
+      assert.equal(off.active, false);
+      assert.equal(off.adjustedFee, 35);
+      assert.equal(off.surchargeAmount, 0);
+
+      const zero = applyDynamicTariffToFee(35, {
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 0,
+        dynamicTariffReason: 'Lluvia intensa',
+      });
+      assert.equal(zero.active, false);
+      assert.equal(zero.adjustedFee, 35);
+    });
+
+    it('redondea al peso entero más cercano para +5%, +10%, +15% y +20% y conserva el motivo', () => {
+      const p5 = applyDynamicTariffToFee(35, {
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 5,
+        dynamicTariffReason: 'Tráfico ligero',
+      });
+      assert.equal(p5.adjustedFee, 37); // 35 * 1.05 = 36.75 -> 37
+      assert.equal(p5.surchargeAmount, 2);
+      assert.equal(p5.reason, 'Tráfico ligero');
+
+      const p10 = applyDynamicTariffToFee(35, {
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 10,
+        dynamicTariffReason: 'Lluvia en el Centro',
+      });
+      assert.equal(p10.adjustedFee, 39); // 35 * 1.10 = 38.5 -> 39
+      assert.equal(p10.surchargeAmount, 4);
+      assert.equal(p10.reason, 'Lluvia en el Centro');
+
+      const p15 = applyDynamicTariffToFee(35, {
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 15,
+        dynamicTariffReason: 'Alta demanda',
+      });
+      assert.equal(p15.adjustedFee, 40); // 35 * 1.15 = 40.25 -> 40
+      assert.equal(p15.surchargeAmount, 5);
+
+      const p20 = applyDynamicTariffToFee(35, {
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 20,
+        dynamicTariffReason: 'Tormenta y tráfico',
+      });
+      assert.equal(p20.adjustedFee, 42); // 35 * 1.20 = 42.0 -> 42
+      assert.equal(p20.surchargeAmount, 7);
+
+      const fallbackReason = resolveDynamicTariff({
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 10,
+        dynamicTariffReason: '   ',
+      });
+      assert.equal(fallbackReason.active, true);
+      assert.ok(fallbackReason.reason.length > 10);
+    });
+
+    it('valida dynamicTariffEnabled, dynamicTariffPercent y dynamicTariffReason en validateDispatchSettingsPayload', () => {
+      const valid = validateDispatchSettingsPayload({
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: 15,
+        dynamicTariffReason: 'Por lluvia intensa en San Miguel de Allende',
+      });
+      assert.equal(valid.success, true);
+      if (valid.success) {
+        assert.equal(valid.data.dynamicTariffEnabled, true);
+        assert.equal(valid.data.dynamicTariffPercent, 15);
+        assert.equal(valid.data.dynamicTariffReason, 'Por lluvia intensa en San Miguel de Allende');
+      }
+
+      const invalidNegative = validateDispatchSettingsPayload({
+        dynamicTariffEnabled: true,
+        dynamicTariffPercent: -10,
+      });
+      assert.equal(invalidNegative.success, false);
+    });
   });
 });

@@ -1,5 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { getCache, setCache } from '../../infra/redis.js';
+import { getGeneralDispatchSettings } from '../settings/settings.routes.js';
+import { applyDynamicTariffToFee, type DynamicTariffSettingsInput } from '../../utils/orderPricing.js';
 
 const SMA_ROAD_CURVATURE_FACTOR = 1.28;
 const EXPRESS_BASE_KM = 2.0;
@@ -614,7 +616,10 @@ type ExpressQuoteInput = {
       deliveryType?: 'normal' | 'express' | 'programada';
     };
 
-export async function quoteExpressDelivery(body: ExpressQuoteInput) {
+export async function quoteExpressDelivery(
+  body: ExpressQuoteInput,
+  settingsOverride?: (DynamicTariffSettingsInput & { expressDeliverySurcharge?: number }) | null
+) {
     const deliveryType =
       body.deliveryType === 'express' || body.deliveryType === 'programada'
         ? body.deliveryType
@@ -657,10 +662,27 @@ export async function quoteExpressDelivery(body: ExpressQuoteInput) {
       );
     }
 
+    let settings: Record<string, unknown> = (settingsOverride as Record<string, unknown>) || {};
+    if (!settingsOverride) {
+      try {
+        settings = await getGeneralDispatchSettings();
+      } catch {
+        settings = {};
+      }
+    }
+
+    const configuredExpressSurcharge = Number(settings?.expressDeliverySurcharge);
+    const effectiveExpressUnit =
+      Number.isFinite(configuredExpressSurcharge) && configuredExpressSurcharge >= 0
+        ? configuredExpressSurcharge
+        : EXPRESS_SURCHARGE_MXN;
+
     const extraKm = Math.max(0, Number((distanceKm - EXPRESS_BASE_KM).toFixed(1)));
     const baseCalculatedFee = Math.round(EXPRESS_BASE_FEE + extraKm * EXPRESS_PER_EXTRA_KM);
-    const expressSurcharge = deliveryType === 'express' ? EXPRESS_SURCHARGE_MXN : 0;
-    const totalFee = baseCalculatedFee + expressSurcharge;
+    const expressSurcharge = deliveryType === 'express' ? effectiveExpressUnit : 0;
+    const subtotalBeforeDynamic = baseCalculatedFee + expressSurcharge;
+    const dyn = applyDynamicTariffToFee(subtotalBeforeDynamic, settings as DynamicTariffSettingsInput);
+    const totalFee = dyn.adjustedFee;
 
     return {
       distanceKm,
@@ -669,6 +691,10 @@ export async function quoteExpressDelivery(body: ExpressQuoteInput) {
       extraKm,
       baseCalculatedFee,
       expressSurcharge,
+      subtotalBeforeDynamic,
+      dynamicTariffPercent: dyn.percent,
+      dynamicTariffSurcharge: dyn.surchargeAmount,
+      dynamicTariffReason: dyn.active ? dyn.reason : undefined,
       totalFee,
       source,
       pickupCoords: resolvedPickup,

@@ -8,7 +8,18 @@ import {
   validateDispatchSettingsPayload,
 } from '../../utils/inputSanitizer.js';
 
-const SETTINGS_CACHE_KEY = 'rodo:settings:general';
+export const SETTINGS_CACHE_KEY = 'rodo:settings:general';
+
+export async function getGeneralDispatchSettings(): Promise<Record<string, unknown>> {
+  const cached = await getCache<Record<string, unknown>>(SETTINGS_CACHE_KEY);
+  if (cached) {
+    return cached;
+  }
+  const row = await prisma.setting.findUnique({ where: { id: 'general' } });
+  const payload = (row?.payload || {}) as Record<string, unknown>;
+  await setCache(SETTINGS_CACHE_KEY, payload, 120);
+  return payload;
+}
 
 function sanitizeSettingsForPublic(payload: Record<string, unknown>, _isAdmin: boolean) {
   return stripDangerousKeysDeep({ ...payload });
@@ -19,14 +30,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     const user = extractUserFromRequest(request);
     const isAdmin = user?.role === 'ADMIN';
 
-    const cached = await getCache<Record<string, unknown>>(SETTINGS_CACHE_KEY);
-    if (cached) {
-      return reply.send(sanitizeSettingsForPublic(cached, isAdmin));
-    }
-
-    const row = await prisma.setting.findUnique({ where: { id: 'general' } });
-    const payload = (row?.payload || {}) as Record<string, unknown>;
-    await setCache(SETTINGS_CACHE_KEY, payload, 120);
+    const payload = await getGeneralDispatchSettings();
     return reply.send(sanitizeSettingsForPublic(payload, isAdmin));
   });
 

@@ -26,7 +26,7 @@ import {
 } from '../../utils/riderTicketToken.js';
 
 import { quoteExpressDelivery } from '../routing/routing.routes.js';
-import { initialOrderPayment, money, priceFoodOrder, priceFuelRequest, matchesDisplayedQuote, PriceError } from '../../utils/orderPricing.js';
+import { applyDynamicTariffToFee, initialOrderPayment, money, priceFoodOrder, priceFuelRequest, matchesDisplayedQuote, PriceError } from '../../utils/orderPricing.js';
 import { getRestaurantUnavailableReason } from '../../utils/restaurantAvailability.js';
 
 const CUSTOMER_ALLOWED_PATCH_FIELDS = new Set([
@@ -434,19 +434,45 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
         const unavailableReason = getRestaurantUnavailableReason(menu);
         if (unavailableReason) throw new PriceError(unavailableReason);
         const surcharge = body.deliveryType === 'express' ? money(settings.expressDeliverySurcharge ?? 25) : 0;
+        const rawBaseDelivery = money(restaurantDoc.deliveryFee + surcharge);
+        const dyn = applyDynamicTariffToFee(rawBaseDelivery, settings);
         const price = priceFoodOrder(body, { menu: menu.menu || [], suggestedExtras: menu.suggestedExtras,
-          deliveryFee: restaurantDoc.deliveryFee + surcharge, commissionRate: restaurantDoc.commissionRate,
+          deliveryFee: dyn.adjustedFee, commissionRate: restaurantDoc.commissionRate,
           personalCoupon, promoPercent: menu.promoActive ? menu.promoDiscountPercent || 0 : 0 });
         ({ items, subtotal, total, deliveryFee, commissionAmount, tipAmount, promoDiscountApplied } = price);
         body.restaurantCommissionRate = restaurantDoc.commissionRate;
         body.deliveryTypeSurcharge = surcharge;
+        body.baseDeliveryFeeBeforeDynamic = rawBaseDelivery;
+        if (dyn.active) {
+          body.dynamicTariffPercent = dyn.percent;
+          body.dynamicTariffSurcharge = dyn.surchargeAmount;
+          body.dynamicTariffReason = dyn.reason;
+        } else {
+          delete body.dynamicTariffPercent;
+          delete body.dynamicTariffSurcharge;
+          delete body.dynamicTariffReason;
+        }
       } else if (kind === 'envio') {
         const quote = await quoteExpressDelivery({ pickupCoords: body.pickupCoordinates, deliveryCoords: body.coordinates,
-          pickupAddress: body.pickupAddress, deliveryAddress: body.deliveryAddress, deliveryType: body.deliveryType });
+          pickupAddress: body.pickupAddress, deliveryAddress: body.deliveryAddress, deliveryType: body.deliveryType }, settings);
         if (!quote) throw new PriceError('Fija los puntos de recolección y entrega para cotizar el envío.');
         deliveryFee = total = commissionAmount = quote.totalFee;
-        Object.assign(body, { distanceKm: quote.distanceKm, coordinates: quote.deliveryCoords,
-          pickupCoordinates: quote.pickupCoords, deliveryTypeSurcharge: quote.expressSurcharge });
+        Object.assign(body, {
+          distanceKm: quote.distanceKm,
+          coordinates: quote.deliveryCoords,
+          pickupCoordinates: quote.pickupCoords,
+          deliveryTypeSurcharge: quote.expressSurcharge,
+          baseDeliveryFeeBeforeDynamic: quote.subtotalBeforeDynamic,
+        });
+        if (quote.dynamicTariffPercent > 0) {
+          body.dynamicTariffPercent = quote.dynamicTariffPercent;
+          body.dynamicTariffSurcharge = quote.dynamicTariffSurcharge;
+          body.dynamicTariffReason = quote.dynamicTariffReason;
+        } else {
+          delete body.dynamicTariffPercent;
+          delete body.dynamicTariffSurcharge;
+          delete body.dynamicTariffReason;
+        }
         items = [{ id: 'envio', name: items[0]?.name || 'Envío', quantity: 1, price: 0 }];
       } else if (kind === 'solicitud_local') {
         const local = await prisma.partnerLocal.findUnique({ where: { id: String(body.restaurantId) } });
@@ -465,11 +491,25 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
           const unavailableReason = getRestaurantUnavailableReason(menu);
           if (unavailableReason) throw new PriceError(unavailableReason);
         }
-        deliveryFee = kind === 'auxilio_gasolina' ? 0 : restaurantDoc?.deliveryFee ?? 35;
         if (kind === 'auxilio_gasolina') {
+          deliveryFee = 0;
           const { liters, fuelType } = body.fuelDetails || {};
           body.fuelDetails = priceFuelRequest(liters, fuelType, settings);
           subtotal = body.fuelDetails.fuelTotal;
+        } else {
+          const baseCustomFee = money(restaurantDoc?.deliveryFee ?? (Number(settings.baseDeliveryTariff) || 35));
+          const dyn = applyDynamicTariffToFee(baseCustomFee, settings);
+          deliveryFee = dyn.adjustedFee;
+          body.baseDeliveryFeeBeforeDynamic = baseCustomFee;
+          if (dyn.active) {
+            body.dynamicTariffPercent = dyn.percent;
+            body.dynamicTariffSurcharge = dyn.surchargeAmount;
+            body.dynamicTariffReason = dyn.reason;
+          } else {
+            delete body.dynamicTariffPercent;
+            delete body.dynamicTariffSurcharge;
+            delete body.dynamicTariffReason;
+          }
         }
         items = [{ id: 'cotizacion', name: items[0]?.name || 'Solicitud de cotización', quantity: 1, price: subtotal }];
         total = money(subtotal + deliveryFee);
