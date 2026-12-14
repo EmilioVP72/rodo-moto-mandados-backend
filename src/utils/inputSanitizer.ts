@@ -112,6 +112,25 @@ const specialtyCategorySchema = z.object({
   description: nullToUndefined(z.string().trim().max(300)),
 });
 
+const homeCategorySchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(80),
+  imageUrl: z.preprocess(
+    (val) => normalizeUrlCandidate(val),
+    z
+      .string()
+      .min(1, 'La imagen es obligatoria.')
+      .max(MAX_DATA_IMAGE_LENGTH)
+      .refine((val) => isSafeHttpOrUploadUrl(val), {
+        message: 'URL de imagen no permitida. Usa https://, http://, /uploads/, /assets/ o una imagen JPG/PNG/WEBP.',
+      })
+  ),
+  section: z.enum(['restaurantes', 'motomandados']).default('restaurantes'),
+  active: z.boolean().default(true),
+  order: z.number().finite().min(0).max(1000).default(0),
+  isAll: nullToUndefined(z.boolean()),
+});
+
 const coverageZoneSchema = z.object({
   id: z.string().trim().min(1).max(80),
   name: z.string().trim().min(1).max(120),
@@ -162,6 +181,7 @@ export const dispatchSettingsUpdateSchema = z
     dynamicTariffPercent: z.number().finite().min(0).max(200),
     dynamicTariffReason: z.string().trim().max(500),
     specialtiesCatalog: z.array(specialtyCategorySchema).max(60),
+    homeCategories: z.array(homeCategorySchema).max(60),
     coverageZones: z.array(coverageZoneSchema).max(100),
     coveragePolygon: z.array(coordinateSchema).max(500),
     baseDeliveryTariff: z.number().finite().min(0).max(2000),

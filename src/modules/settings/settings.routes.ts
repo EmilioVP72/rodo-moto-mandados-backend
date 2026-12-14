@@ -3,6 +3,7 @@ import { prisma } from '../../infra/prisma.js';
 import { getCache, setCache, invalidateCache } from '../../infra/redis.js';
 import { broadcastEvent } from '../../infra/socket.js';
 import { requireAdmin, extractUserFromRequest } from '../../middlewares/auth.js';
+import { saveImage } from '../uploads/storage.js';
 import {
   stripDangerousKeysDeep,
   validateDispatchSettingsPayload,
@@ -38,6 +39,17 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     const validated = validateDispatchSettingsPayload(request.body);
     if (!validated.success) {
       return reply.status(400).send({ error: validated.error });
+    }
+
+    if (Array.isArray(validated.data.homeCategories)) {
+      for (const cat of validated.data.homeCategories) {
+        if (typeof cat.imageUrl === 'string' && cat.imageUrl.startsWith('data:image/')) {
+          const stored = await saveImage('restaurants', cat.imageUrl).catch(() => null);
+          if (stored?.url) {
+            cat.imageUrl = stored.url;
+          }
+        }
+      }
     }
 
     const existing = await prisma.setting.findUnique({ where: { id: 'general' } });
